@@ -156,7 +156,7 @@ impl Player {
             PlayerAction::MoveRight => {
                 new_position.x = self.position.x.saturating_add(Self::STEP).min(max_x);
             }
-            PlayerAction::Quit => {}
+            PlayerAction::Quit | PlayerAction::None => {}
         }
 
         let mock_player = Player::new(new_position.x, new_position.y);
@@ -213,6 +213,7 @@ enum PlayerAction {
     MoveLeft,
     MoveRight,
     Quit,
+    None,
 }
 
 struct InputReader {
@@ -228,19 +229,27 @@ impl InputReader {
 
     fn read_action(&mut self) -> io::Result<PlayerAction> {
         let mut byte = [0u8; 1];
-
-        loop {
-            self.tty.read_exact(&mut byte)?;
-            match byte[0] {
-                b'w' => return Ok(PlayerAction::MoveUp),
-                b's' => return Ok(PlayerAction::MoveDown),
-                b'a' => return Ok(PlayerAction::MoveLeft),
-                b'd' => return Ok(PlayerAction::MoveRight),
-                b'q' | 0x03 => return Ok(PlayerAction::Quit),
-                _ => {}
+        match self.tty.read_exact(&mut byte) {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => {
+                return Ok(PlayerAction::Quit);
             }
+            Err(err) => return Err(err),
+        }
+
+        match byte[0] {
+            b'w' => Ok(PlayerAction::MoveUp),
+            b's' => Ok(PlayerAction::MoveDown),
+            b'a' => Ok(PlayerAction::MoveLeft),
+            b'd' => Ok(PlayerAction::MoveRight),
+            b'q' | 0x03 => Ok(PlayerAction::Quit),
+            _ => Ok(PlayerAction::None),
         }
     }
+}
+
+pub trait ActionPusher {
+    fn push(&self, action: PlayerAction);
 }
 
 struct Map {
@@ -638,8 +647,8 @@ struct RawModeGuard {
 
 impl RawModeGuard {
     fn new() -> io::Result<Self> {
-        let saved_state = command_stdout("stty", ["-F", "/dev/tty", "-g"])?;
-        run_command("stty", ["-F", "/dev/tty", "raw", "-echo"])?;
+        let saved_state = stty_stdout(&["-g"])?;
+        stty(&["raw", "-echo"])?;
         Ok(Self {
             saved_state: saved_state.trim().to_owned(),
         })
@@ -648,30 +657,39 @@ impl RawModeGuard {
 
 impl Drop for RawModeGuard {
     fn drop(&mut self) {
-        let _ = run_command("stty", ["-F", "/dev/tty", self.saved_state.as_str()]);
+        let _ = stty(&[self.saved_state.as_str()]);
     }
 }
 
-fn command_stdout<const N: usize>(program: &str, args: [&str; N]) -> io::Result<String> {
-    let output = Command::new(program).args(args).output()?;
+/// `stty` targets whatever terminal is on its stdin. Wiring `/dev/tty` in
+/// explicitly keeps this working when our own stdin is redirected, and avoids
+/// the `-F` (GNU) / `-f` (BSD) flag split.
+fn stty_command(args: &[&str]) -> io::Result<Command> {
+    let mut command = Command::new("stty");
+    command.args(args).stdin(File::open("/dev/tty")?);
+    Ok(command)
+}
+
+fn stty_stdout(args: &[&str]) -> io::Result<String> {
+    let output = stty_command(args)?.output()?;
     if output.status.success() {
         String::from_utf8(output.stdout)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "command output was not utf-8"))
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "stty output was not utf-8"))
     } else {
         Err(io::Error::other(format!(
-            "{program} failed: {}",
+            "stty failed: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         )))
     }
 }
 
-fn run_command<const N: usize>(program: &str, args: [&str; N]) -> io::Result<()> {
-    let status = Command::new(program).args(args).status()?;
+fn stty(args: &[&str]) -> io::Result<()> {
+    let status = stty_command(args)?.status()?;
     if status.success() {
         Ok(())
     } else {
         Err(io::Error::other(format!(
-            "{program} exited with status {status}"
+            "stty exited with status {status}"
         )))
     }
 }
