@@ -1,7 +1,9 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::{
     cell::RefCell,
+    collections::HashSet,
     fs::File,
+    hash::Hash,
     io::{self, Read, Write},
     path::Path,
     process::{Command, Stdio},
@@ -56,10 +58,17 @@ impl Row {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Position {
     x: usize,
     y: usize,
+}
+
+impl Hash for Position {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.x.hash(state);
+        self.y.hash(state);
+    }
 }
 
 trait Element {
@@ -112,6 +121,52 @@ impl Frame {
 
     fn into_rgba(&self) -> Vec<u8> {
         self.rows.iter().flat_map(Row::as_rgba).collect()
+    }
+}
+
+#[derive(Eq, PartialEq, Clone, Copy, Debug)]
+struct Bullet {
+    position: Position,
+}
+
+impl Hash for Bullet {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.position.hash(state);
+    }
+}
+
+impl Element for Bullet {
+    fn position(&self) -> Position {
+        self.position
+    }
+
+    fn frame(&self) -> Frame {
+        let mut frame = Frame::new(Self::WIDTH, Self::HEIGHT);
+        for row in &mut frame.rows {
+            for pixel in &mut row.0 {
+                pixel.r = 255;
+                pixel.g = 0;
+                pixel.b = 0;
+                pixel.a = 255;
+            }
+        }
+        frame
+    }
+}
+
+impl Bullet {
+    const WIDTH: usize = 10;
+    const HEIGHT: usize = 10;
+    const STEP: usize = 5;
+
+    pub fn new(x: usize, y: usize) -> Self {
+        Self {
+            position: Position { x, y },
+        }
+    }
+
+    pub fn tick(&mut self) {
+        self.position.x += Self::STEP;
     }
 }
 
@@ -282,7 +337,7 @@ impl Map {
         self.frame.borrow().clone()
     }
 
-    pub fn place_element(&self, element: &impl Element) {
+    pub fn place_element(&self, element: impl Element) {
         let position = element.position();
         let frame = element.frame();
         let mut map_frame = self.frame.borrow_mut();
@@ -304,7 +359,7 @@ impl Map {
         }
     }
 }
-
+#[derive(Clone)]
 struct Wall {
     top_left_corner: Position,
     bot_right_corner: Position,
@@ -374,11 +429,23 @@ fn main() -> io::Result<()> {
     let _raw_mode = RawModeGuard::new()?;
     let mut input = InputReader::new()?;
     let mut player = Player::new(0, 0);
+    let mut bullets: HashSet<Bullet> = HashSet::new();
+    bullets.insert(Bullet::new(50, 50));
+    bullets.insert(Bullet::new(45, 45));
 
     loop {
         map.clear();
-        map.place_element(&player);
-        walls.iter().for_each(|wall| map.place_element(wall));
+        map.place_element(player.clone());
+        let mut updated_bullet: HashSet<Bullet> = HashSet::new();
+        for mut bullet in bullets.drain() {
+            map.place_element(bullet);
+            bullet.tick();
+            updated_bullet.insert(bullet);
+        }
+        bullets = updated_bullet;
+        walls
+            .iter()
+            .for_each(|wall| map.place_element(wall.clone()));
         render_frame(&map.frame())?;
 
         let action = input.read_action()?;
