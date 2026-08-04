@@ -127,6 +127,8 @@ impl Frame {
 #[derive(Eq, PartialEq, Clone, Copy, Debug)]
 struct Bullet {
     position: Position,
+    // If the bullet take a wall it is not live anymore
+    pub live: bool,
 }
 
 impl Hash for Bullet {
@@ -162,11 +164,61 @@ impl Bullet {
     pub fn new(x: usize, y: usize) -> Self {
         Self {
             position: Position { x, y },
+            live: true,
         }
     }
 
-    pub fn tick(&mut self) {
+    pub fn tick(&mut self, walls: &[Wall]) {
         self.position.x += Self::STEP;
+        if walls.iter().any(|wall| wall.intersect(*self)) {
+            self.live = false
+        }
+    }
+}
+
+impl Rectangle for Bullet {
+    fn left(&self) -> usize {
+        self.position.x
+    }
+
+    fn right(&self) -> usize {
+        self.position.x + Self::WIDTH
+    }
+
+    fn top(&self) -> usize {
+        self.position.y
+    }
+
+    fn bot(&self) -> usize {
+        self.position.y + Self::HEIGHT
+    }
+}
+
+#[derive(Default)]
+pub struct Bullets(HashSet<Bullet>);
+
+impl Bullets {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn tick(&mut self, walls: Vec<Wall>) {
+        let mut updated_bullet: HashSet<Bullet> = HashSet::new();
+        for mut bullet in self.0.drain() {
+            bullet.tick(&walls);
+            if bullet.live {
+                updated_bullet.insert(bullet);
+            }
+        }
+        self.0 = updated_bullet;
+    }
+
+    pub fn insert(&mut self, x: usize, y: usize) {
+        self.0.insert(Bullet::new(x, y));
+    }
+
+    pub fn iter(&self) -> std::collections::hash_set::Iter<'_, Bullet> {
+        self.0.iter()
     }
 }
 
@@ -242,8 +294,6 @@ impl Element for Player {
 }
 
 impl Rectangle for Player {
-    // const WIDTH: usize = 50;
-    // const HEIGHT: usize = 50;
     fn left(&self) -> usize {
         self.position.x
     }
@@ -421,7 +471,7 @@ fn main() -> io::Result<()> {
             bot_right_corner: Position { x: 260, y: 160 },
         },
         Wall {
-            top_left_corner: Position { x: 300, y: 50 },
+            top_left_corner: Position { x: 300, y: 150 },
             bot_right_corner: Position { x: 340, y: 260 },
         },
     ];
@@ -429,20 +479,17 @@ fn main() -> io::Result<()> {
     let _raw_mode = RawModeGuard::new()?;
     let mut input = InputReader::new()?;
     let mut player = Player::new(0, 0);
-    let mut bullets: HashSet<Bullet> = HashSet::new();
-    bullets.insert(Bullet::new(50, 50));
-    bullets.insert(Bullet::new(45, 45));
+    let mut bullets = Bullets::new();
+    bullets.insert(50, 50);
+    bullets.insert(45, 45);
 
     loop {
         map.clear();
         map.place_element(player.clone());
-        let mut updated_bullet: HashSet<Bullet> = HashSet::new();
-        for mut bullet in bullets.drain() {
-            map.place_element(bullet);
-            bullet.tick();
-            updated_bullet.insert(bullet);
-        }
-        bullets = updated_bullet;
+        bullets.iter().for_each(|bullet| {
+            map.place_element(*bullet);
+        });
+
         walls
             .iter()
             .for_each(|wall| map.place_element(wall.clone()));
@@ -454,6 +501,7 @@ fn main() -> io::Result<()> {
         }
 
         player.move_by(action, map_width, map_height, &walls);
+        bullets.tick(walls.clone());
     }
 
     // match args.as_slice() {
